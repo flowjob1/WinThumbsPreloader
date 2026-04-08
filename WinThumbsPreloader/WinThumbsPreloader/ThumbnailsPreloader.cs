@@ -1,8 +1,11 @@
-﻿using System;
-using System.Threading.Tasks;
+using System;
 using System.Windows.Forms;
 using System.IO;
 using WinThumbsPreloader.Properties;
+using System.Threading.Tasks;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Linq;
 
 namespace WinThumbsPreloader
 {
@@ -22,20 +25,59 @@ namespace WinThumbsPreloader
         private ProgressDialog progressDialog;
         private Timer progressDialogUpdateTimer;
 
+        protected bool _multiThreaded;
+
         public ThumbnailsPreloaderState state = ThumbnailsPreloaderState.GettingNumberOfItems;
         public ThumbnailsPreloaderState prevState = ThumbnailsPreloaderState.New;
         public int totalItemsCount = 0;
         public int processedItemsCount = 0;
         public string currentFile = "";
 
-        public ThumbnailsPreloader(string path, bool includeNestedDirectories, bool silentMode)
+        string executablePath = "";
+
+        List<string> NotThreadSafeFileTypes = (new string[] { "heic", "mp4", "mov", "png" }).ToList();
+
+
+        public ThumbnailsPreloader(string path, bool includeNestedDirectories, bool silentMode, bool multiThreaded)
         {
+
+            //
+            // Single File Mode (HEIC and other files that cause this app to crash while using Parallel)
+            //
+
+            executablePath = Process.GetCurrentProcess().MainModule.FileName;
+            FileAttributes fAt = File.GetAttributes(path);
+            if(! fAt.HasFlag(FileAttributes.Directory)) // path is file and not a directory, so the application had to be run in single file mode:
+            {
+
+
+                if( NotThreadSafeFileTypes.Contains( new FileInfo(path).Extension.ToLower().TrimStart('.') ))
+                {
+                    //it'a a heic or other, not threadsafe file , let's process it directly
+                    ThumbnailPreloader thumbnailPreloader = new ThumbnailPreloader();
+                    thumbnailPreloader.PreloadThumbnail(path); // generating thumbnail
+                    Environment.Exit(0); //  done, let's exit this app instance
+
+                }
+
+            }
+
+
+            //
+            // EOF Single File Mode
+            //
+
+
+
+
+
             directoryScanner = new DirectoryScanner(path, includeNestedDirectories);
             if (!silentMode)
             {
                 InitProgressDialog();
                 InitProgressDialogUpdateTimer();
             }
+            _multiThreaded = multiThreaded;
             Run();
         }
 
@@ -112,14 +154,56 @@ namespace WinThumbsPreloader
                 //Start processing
                 state = ThumbnailsPreloaderState.Processing;
                 ThumbnailPreloader thumbnailPreloader = new ThumbnailPreloader();
-                foreach (string item in directoryScanner.GetItems())
+                //Get the items first before doing work
+                List<string> items = directoryScanner.GetItemsBulk();
+                if (!_multiThreaded)
                 {
-                    currentFile = item;
-                    thumbnailPreloader.PreloadThumbnail(item);
-                    processedItemsCount++;
-                    if (processedItemsCount == totalItemsCount) state = ThumbnailsPreloaderState.Done;
-                    if (state == ThumbnailsPreloaderState.Canceled) return;
+                    foreach (string item in items)
+                    {
+
+                        FileAttributes fAt = File.GetAttributes(item);
+                        if (fAt.HasFlag(FileAttributes.Directory))
+                            continue; ;
+
+                        currentFile = item;
+                        if (NotThreadSafeFileTypes.Contains(new FileInfo(item).Extension.ToLower().TrimStart('.'))) // launch a copy of app for each HEIC or other not threadsafe file, aka start in single file mode
+                        {
+                            Process.Start(executablePath, '"' + item + '"').WaitForExit();
+                        }
+                        else
+                        {
+                            thumbnailPreloader.PreloadThumbnail(item);
+                        }
+                        processedItemsCount++;
+                        if (processedItemsCount == totalItemsCount) state = ThumbnailsPreloaderState.Done;
+                        if (state == ThumbnailsPreloaderState.Canceled) return;
+                    }
                 }
+                else {
+                    Parallel.ForEach(
+                        items,
+                        new ParallelOptions { MaxDegreeOfParallelism = Environment.ProcessorCount*32 },
+                        item =>
+                        {
+                            // let's skip directories
+                            FileAttributes fAt = File.GetAttributes(item);
+                            if (fAt.HasFlag(FileAttributes.Directory))
+                                return;
+
+                            currentFile = item;
+                            if (NotThreadSafeFileTypes.Contains( new FileInfo(item).Extension.ToLower().TrimStart('.') )) // launch a copy of app for each HEIC or other not threadsafe file, aka start in single file mode
+                            {
+                                Process.Start(executablePath, '"'+item + '"').WaitForExit();
+                            }
+                            else
+                            {
+                                thumbnailPreloader.PreloadThumbnail(item);
+                            }
+                            processedItemsCount++;
+                            if (processedItemsCount == totalItemsCount) state = ThumbnailsPreloaderState.Done;
+                            if (state == ThumbnailsPreloaderState.Canceled) return;
+                        });
+                }       
             });
             Application.Exit();
         }
