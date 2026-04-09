@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
@@ -26,6 +26,19 @@ namespace WinThumbsPreloader
             {
                 foreach (string item in GetItemsOnlyFirstLevel()) yield return item;
             }
+        }
+
+        public List<string> GetItemsBulk() {
+            List<string> items = new List<string>();
+            if (includeNestedDirectories)
+            {
+                items = Directory.GetFiles("path/to/dir", "*.*", SearchOption.AllDirectories).ToList();
+            }
+            else
+            {
+                items = Directory.GetFiles("path/to/dir", "*.*", SearchOption.TopDirectoryOnly).ToList();
+            }
+            return items;
         }
 
         private IEnumerable<string> GetItemsOnlyFirstLevel()
